@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { OPCUANode, DataValue, AlarmEvent, SubscriptionConfig } from '../types'
+import type { OPCUANode, DataValue, AlarmEvent, SubscriptionConfig, ConnectionStatus, ConnectionInfo } from '../types'
 
 export const useOpcuaStore = defineStore('opcua', () => {
   // 状态
@@ -9,8 +9,14 @@ export const useOpcuaStore = defineStore('opcua', () => {
   const subscriptions = ref<Map<string, SubscriptionConfig>>(new Map())
   const alarms = ref<AlarmEvent[]>([])
   const realTimeData = ref<Map<string, DataValue>>(new Map())
-  const isConnected = ref(false)
+  const connectionStatus = ref<ConnectionStatus>('Offline')
+  const lastError = ref<string | undefined>(undefined)
+  const lastErrorTime = ref<number | undefined>(undefined)
+  const reconnectCount = ref(0)
+  const nextReconnectTime = ref<number | undefined>(undefined)
+  const serverUrl = ref('opc.tcp://localhost:4840')
   const dataHistory = ref<Map<string, Array<{ timestamp: number; value: number }>>>(new Map())
+  let reconnectTimer: number | null = null
 
   // 初始化模拟节点树
   function initNodeTree() {
@@ -263,18 +269,100 @@ export const useOpcuaStore = defineStore('opcua', () => {
     alarms.value = []
   }
 
-  // 连接模拟
+  // 记录错误
+  function setError(error: string) {
+    lastError.value = error
+    lastErrorTime.value = Date.now()
+  }
+
+  // 清除错误
+  function clearError() {
+    lastError.value = undefined
+    lastErrorTime.value = undefined
+  }
+
+  // 停止重连
+  function stopReconnect() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    nextReconnectTime.value = undefined
+  }
+
+  // 开始重连
+  function startReconnect() {
+    stopReconnect()
+    const maxReconnectDelay = 30000
+    const delay = Math.min(1000 * Math.pow(2, reconnectCount.value), maxReconnectDelay)
+    reconnectCount.value++
+    nextReconnectTime.value = Date.now() + delay
+    connectionStatus.value = 'Reconnecting'
+
+    reconnectTimer = window.setTimeout(() => {
+      doConnect()
+    }, delay)
+  }
+
+  // 执行连接
+  async function doConnect() {
+    try {
+      connectionStatus.value = 'Connecting'
+      clearError()
+
+      await new Promise(resolve => setTimeout(resolve, 1500))
+
+      if (Math.random() > 0.3) {
+        connectionStatus.value = 'Online'
+        reconnectCount.value = 0
+        initNodeTree()
+      } else {
+        throw new Error('连接超时：服务器响应时间过长')
+      }
+    } catch (error: any) {
+      connectionStatus.value = 'Error'
+      setError(error.message || '连接失败')
+      startReconnect()
+    }
+  }
+
+  // 连接
   function connect() {
-    isConnected.value = true
-    initNodeTree()
+    stopReconnect()
+    reconnectCount.value = 0
+    doConnect()
   }
 
   // 断开连接
   function disconnect() {
-    isConnected.value = false
+    stopReconnect()
+    reconnectCount.value = 0
+    connectionStatus.value = 'Offline'
+    clearError()
+  }
+
+  // 模拟连接异常
+  function simulateError() {
+    if (connectionStatus.value === 'Online') {
+      connectionStatus.value = 'Error'
+      setError('网络异常：与服务器的连接已中断')
+      startReconnect()
+    }
   }
 
   // 计算属性
+  const isConnected = computed(() => connectionStatus.value === 'Online')
+  const isConnecting = computed(() => connectionStatus.value === 'Connecting')
+  const isReconnecting = computed(() => connectionStatus.value === 'Reconnecting')
+  const hasError = computed(() => connectionStatus.value === 'Error')
+  const connectionInfo = computed<ConnectionInfo>(() => ({
+    status: connectionStatus.value,
+    serverUrl: serverUrl.value,
+    lastError: lastError.value,
+    lastErrorTime: lastErrorTime.value,
+    reconnectCount: reconnectCount.value,
+    nextReconnectTime: nextReconnectTime.value
+  }))
   const activeAlarmsCount = computed(() => alarms.value.filter(a => !a.acknowledged).length)
   const criticalAlarmsCount = computed(() => alarms.value.filter(a => a.severity === 'Critical' && !a.acknowledged).length)
 
@@ -285,7 +373,12 @@ export const useOpcuaStore = defineStore('opcua', () => {
     subscriptions,
     alarms,
     realTimeData,
-    isConnected,
+    connectionStatus,
+    lastError,
+    lastErrorTime,
+    reconnectCount,
+    nextReconnectTime,
+    serverUrl,
     dataHistory,
     // 方法
     initNodeTree,
@@ -297,8 +390,14 @@ export const useOpcuaStore = defineStore('opcua', () => {
     clearAlarms,
     connect,
     disconnect,
+    simulateError,
     getAllVariableNodes,
     // 计算属性
+    isConnected,
+    isConnecting,
+    isReconnecting,
+    hasError,
+    connectionInfo,
     activeAlarmsCount,
     criticalAlarmsCount
   }

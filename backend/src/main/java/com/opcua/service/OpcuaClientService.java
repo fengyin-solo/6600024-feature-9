@@ -1,5 +1,7 @@
 package com.opcua.service;
 
+import com.opcua.model.ConnectionInfo;
+import com.opcua.model.ConnectionStatus;
 import com.opcua.model.DataValueModel;
 import com.opcua.model.NodeModel;
 import org.slf4j.Logger;
@@ -22,17 +24,22 @@ public class OpcuaClientService {
 
     private final Map<String, NodeModel> nodeCache = new ConcurrentHashMap<>();
     private final Set<String> subscriptions = ConcurrentHashMap.newKeySet();
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
+    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
     private final Random random = new Random();
 
-    private boolean connected = false;
+    private ConnectionStatus connectionStatus = ConnectionStatus.Offline;
     private String serverUrl = "opc.tcp://localhost:4840";
+    private String lastError;
+    private Instant lastErrorTime;
+    private int reconnectCount = 0;
+    private Instant nextReconnectTime;
+    private ScheduledFuture<?> reconnectFuture;
 
     @PostConstruct
     public void init() {
         initMockNodes();
         startSimulation();
-        connected = true;
+        connect();
         log.info("OPC-UA 客户端服务已初始化（模拟模式）");
     }
 
@@ -197,11 +204,117 @@ public class OpcuaClientService {
         return removed;
     }
 
+    private void setError(String error) {
+        this.lastError = error;
+        this.lastErrorTime = Instant.now();
+        log.error("连接错误: {}", error);
+    }
+
+    private void clearError() {
+        this.lastError = null;
+        this.lastErrorTime = null;
+    }
+
+    private void stopReconnect() {
+        if (reconnectFuture != null && !reconnectFuture.isDone()) {
+            reconnectFuture.cancel(false);
+            reconnectFuture = null;
+        }
+        this.nextReconnectTime = null;
+    }
+
+    private void startReconnect() {
+        stopReconnect();
+        int maxReconnectDelay = 30000;
+        int delay = (int) Math.min(1000 * Math.pow(2, reconnectCount), maxReconnectDelay);
+        reconnectCount++;
+        this.nextReconnectTime = Instant.now().plusMillis(delay);
+        this.connectionStatus = ConnectionStatus.Reconnecting;
+
+        log.info("将在 {} 毫秒后进行第 {} 次重连尝试", delay, reconnectCount);
+
+        reconnectFuture = scheduler.schedule(() -> {
+            doConnect();
+        }, delay, TimeUnit.MILLISECONDS);
+    }
+
+    private void doConnect() {
+        try {
+            connectionStatus = ConnectionStatus.Connecting;
+            clearError();
+
+            Thread.sleep(1500);
+
+            if (random.nextDouble() > 0.3) {
+                connectionStatus = ConnectionStatus.Online;
+                reconnectCount = 0;
+                log.info("成功连接到 OPC-UA 服务器: {}", serverUrl);
+            } else {
+                throw new Exception("连接超时：服务器响应时间过长");
+            }
+        } catch (Exception e) {
+            connectionStatus = ConnectionStatus.Error;
+            setError(e.getMessage() != null ? e.getMessage() : "连接失败");
+            startReconnect();
+        }
+    }
+
+    public void connect() {
+        stopReconnect();
+        reconnectCount = 0;
+        doConnect();
+    }
+
+    public void disconnect() {
+        stopReconnect();
+        reconnectCount = 0;
+        connectionStatus = ConnectionStatus.Offline;
+        clearError();
+        log.info("已断开 OPC-UA 连接");
+    }
+
+    public void simulateError() {
+        if (connectionStatus == ConnectionStatus.Online) {
+            connectionStatus = ConnectionStatus.Error;
+            setError("网络异常：与服务器的连接已中断");
+            startReconnect();
+        }
+    }
+
     public boolean isConnected() {
-        return connected;
+        return connectionStatus == ConnectionStatus.Online;
     }
 
     public String getServerUrl() {
         return serverUrl;
+    }
+
+    public ConnectionStatus getConnectionStatus() {
+        return connectionStatus;
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
+
+    public Instant getLastErrorTime() {
+        return lastErrorTime;
+    }
+
+    public int getReconnectCount() {
+        return reconnectCount;
+    }
+
+    public Instant getNextReconnectTime() {
+        return nextReconnectTime;
+    }
+
+    public ConnectionInfo getConnectionInfo() {
+        ConnectionInfo info = new ConnectionInfo(connectionStatus, serverUrl);
+        info.setLastError(lastError);
+        info.setLastErrorTime(lastErrorTime);
+        info.setReconnectCount(reconnectCount);
+        info.setNextReconnectTime(nextReconnectTime);
+        return info;
     }
 }

@@ -10,20 +10,56 @@
         <el-badge :value="store.activeAlarmsCount" :max="99" class="alarm-badge">
           <el-icon :size="20" class="text-yellow-400"><Bell /></el-icon>
         </el-badge>
-        <el-tag type="success" v-if="store.isConnected" class="status-tag">
-          <el-icon><CircleCheck /></el-icon>
-          在线
-        </el-tag>
-        <el-tag type="danger" v-else class="status-tag">
-          <el-icon><CircleClose /></el-icon>
-          离线
-        </el-tag>
+
+        <el-tooltip
+          :content="getStatusTooltip()"
+          placement="bottom"
+          :disabled="!store.lastError && !store.isReconnecting"
+        >
+          <el-tag
+            :type="getStatusType()"
+            :effect="getStatusEffect()"
+            class="status-tag"
+          >
+            <el-icon class="status-icon" :class="{ 'status-loading': store.isConnecting || store.isReconnecting }">
+              <CircleCheck v-if="store.isConnected" />
+              <Loading v-else-if="store.isConnecting" />
+              <RefreshRight v-else-if="store.isReconnecting" />
+              <CircleClose v-else-if="store.hasError" />
+              <CircleClose v-else />
+            </el-icon>
+            {{ getStatusText() }}
+            <span v-if="store.isReconnecting && reconnectCountdown > 0" class="reconnect-countdown">
+              ({{ reconnectCountdown }}s)
+            </span>
+          </el-tag>
+        </el-tooltip>
+
+        <el-tooltip
+          v-if="store.lastError"
+          :content="`最近错误: ${store.lastError} (${formatErrorTime()})`"
+          placement="bottom"
+        >
+          <el-button
+            type="danger"
+            size="small"
+            text
+            class="error-btn"
+            @click="showErrorDetail"
+          >
+            <el-icon><Warning /></el-icon>
+            {{ store.reconnectCount > 0 ? `重连${store.reconnectCount}次` : '查看错误' }}
+          </el-button>
+        </el-tooltip>
+
         <el-button
-          :type="store.isConnected ? 'danger' : 'success'"
+          :type="getButtonType()"
+          :loading="store.isConnecting"
+          :disabled="store.isConnecting"
           size="small"
           @click="toggleConnection"
         >
-          {{ store.isConnected ? '断开' : '连接' }}
+          {{ getButtonText() }}
         </el-button>
       </div>
     </header>
@@ -104,23 +140,104 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Monitor, Bell, CircleCheck, CircleClose } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, onUnmounted, ref, onBeforeUnmount } from 'vue'
+import { Monitor, Bell, CircleCheck, CircleClose, Loading, RefreshRight, Warning } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useOpcuaStore } from './store/opcua'
 import NodeTree from './components/NodeTree.vue'
 import DataDashboard from './components/DataDashboard.vue'
-import type { AlarmEvent } from './types'
+import type { AlarmEvent, ConnectionStatus } from './types'
 
 const store = useOpcuaStore()
 const updateTimer = ref<number | null>(null)
+const countdownTimer = ref<number | null>(null)
+const reconnectCountdown = ref(0)
 
 const criticalCount = computed(() =>
   store.alarms.filter(a => a.severity === 'Critical' && !a.acknowledged).length
 )
 
+function getStatusType(): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
+  switch (store.connectionStatus) {
+    case 'Online': return 'success'
+    case 'Connecting': return 'primary'
+    case 'Reconnecting': return 'warning'
+    case 'Error': return 'danger'
+    case 'Offline': return 'info'
+    default: return 'info'
+  }
+}
+
+function getStatusEffect(): 'dark' | 'light' | 'plain' {
+  return store.isConnected || store.isConnecting ? 'dark' : 'light'
+}
+
+function getStatusText(): string {
+  switch (store.connectionStatus) {
+    case 'Online': return '在线'
+    case 'Connecting': return '连接中'
+    case 'Reconnecting': return '重连中'
+    case 'Error': return '异常'
+    case 'Offline': return '离线'
+    default: return '离线'
+  }
+}
+
+function getStatusTooltip(): string {
+  if (store.isReconnecting && store.nextReconnectTime) {
+    const seconds = Math.ceil((store.nextReconnectTime - Date.now()) / 1000)
+    return `正在重连... 下一次尝试: ${seconds}秒后`
+  }
+  if (store.hasError && store.lastError) {
+    return `连接异常: ${store.lastError}`
+  }
+  if (store.isConnecting) {
+    return '正在建立连接...'
+  }
+  return ''
+}
+
+function getButtonType(): 'success' | 'danger' | 'primary' {
+  if (store.isConnected) return 'danger'
+  if (store.isReconnecting) return 'primary'
+  return 'success'
+}
+
+function getButtonText(): string {
+  if (store.isConnected) return '断开'
+  if (store.isConnecting) return '连接中'
+  if (store.isReconnecting) return '停止重连'
+  return '连接'
+}
+
+function formatErrorTime(): string {
+  if (!store.lastErrorTime) return ''
+  return new Date(store.lastErrorTime).toLocaleString('zh-CN', { hour12: false })
+}
+
+function showErrorDetail() {
+  const errorTime = formatErrorTime()
+  ElMessageBox.alert(
+    `
+      <div style="line-height: 1.8;">
+        <p><strong>错误信息:</strong> ${store.lastError || '未知错误'}</p>
+        <p><strong>发生时间:</strong> ${errorTime}</p>
+        <p><strong>重连次数:</strong> ${store.reconnectCount} 次</p>
+        <p><strong>服务器地址:</strong> ${store.serverUrl}</p>
+        ${store.isReconnecting && store.nextReconnectTime ? `<p><strong>下次重连:</strong> ${Math.ceil((store.nextReconnectTime - Date.now()) / 1000)} 秒后</p>` : ''}
+      </div>
+    `,
+    '连接错误详情',
+    {
+      dangerouslyUseHTMLString: true,
+      confirmButtonText: '确定',
+      type: 'error'
+    }
+  )
+}
+
 function toggleConnection() {
-  if (store.isConnected) {
+  if (store.isConnected || store.isReconnecting) {
     store.disconnect()
     if (updateTimer.value) {
       clearInterval(updateTimer.value)
@@ -130,14 +247,32 @@ function toggleConnection() {
   } else {
     store.connect()
     startSimulation()
-    ElMessage.success('已连接 OPC-UA 服务器')
+    ElMessage.info('正在连接 OPC-UA 服务器...')
   }
 }
 
 function startSimulation() {
-  updateTimer.value = window.setInterval(() => {
-    store.simulateDataUpdate()
-  }, 1000)
+  if (!updateTimer.value) {
+    updateTimer.value = window.setInterval(() => {
+      if (store.isConnected) {
+        store.simulateDataUpdate()
+      }
+    }, 1000)
+  }
+}
+
+function startCountdown() {
+  if (countdownTimer.value) {
+    clearInterval(countdownTimer.value)
+  }
+  countdownTimer.value = window.setInterval(() => {
+    if (store.isReconnecting && store.nextReconnectTime) {
+      const remaining = Math.max(0, Math.ceil((store.nextReconnectTime - Date.now()) / 1000))
+      reconnectCountdown.value = remaining
+    } else {
+      reconnectCountdown.value = 0
+    }
+  }, 500)
 }
 
 function getSeverityType(severity: AlarmEvent['severity']) {
@@ -167,11 +302,15 @@ function formatTime(timestamp: number): string {
 onMounted(() => {
   store.connect()
   startSimulation()
+  startCountdown()
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   if (updateTimer.value) {
     clearInterval(updateTimer.value)
+  }
+  if (countdownTimer.value) {
+    clearInterval(countdownTimer.value)
   }
 })
 </script>
@@ -338,5 +477,44 @@ onUnmounted(() => {
 
 .alarm-badge {
   cursor: pointer;
+}
+
+.status-tag {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.status-loading {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.reconnect-countdown {
+  font-size: 11px;
+  opacity: 0.8;
+  margin-left: 2px;
+}
+
+.error-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 </style>

@@ -1,5 +1,6 @@
 package com.opcua.controller;
 
+import com.opcua.model.ConnectionInfo;
 import com.opcua.model.DataValueModel;
 import com.opcua.model.NodeModel;
 import com.opcua.service.OpcuaClientService;
@@ -76,10 +77,43 @@ public class NodeController {
      * 获取连接状态
      */
     @GetMapping("/status")
-    public ResponseEntity<Map<String, Object>> getStatus() {
+    public ResponseEntity<ConnectionInfo> getStatus() {
+        return ResponseEntity.ok(opcuaClientService.getConnectionInfo());
+    }
+
+    /**
+     * 连接
+     */
+    @PostMapping("/connect")
+    public ResponseEntity<Map<String, Object>> connect() {
+        opcuaClientService.connect();
         return ResponseEntity.ok(Map.of(
-                "connected", opcuaClientService.isConnected(),
-                "serverUrl", opcuaClientService.getServerUrl()
+                "success", true,
+                "message", "正在连接 OPC-UA 服务器"
+        ));
+    }
+
+    /**
+     * 断开连接
+     */
+    @PostMapping("/disconnect")
+    public ResponseEntity<Map<String, Object>> disconnect() {
+        opcuaClientService.disconnect();
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "message", "已断开 OPC-UA 连接"
+        ));
+    }
+
+    /**
+     * 模拟连接异常（测试用）
+     */
+    @PostMapping("/simulate-error")
+    public ResponseEntity<Map<String, Object>> simulateError() {
+        opcuaClientService.simulateError();
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "message", "已触发模拟连接异常"
         ));
     }
 }

@@ -53,6 +53,19 @@ export interface HistoryDataPoint {
   quality: 'Good' | 'Bad' | 'Uncertain'
 }
 
+// 连接状态
+export type ConnectionStatus = 'Offline' | 'Connecting' | 'Online' | 'Error' | 'Reconnecting'
+
+// 连接状态信息
+export interface ConnectionInfo {
+  status: ConnectionStatus
+  serverUrl: string
+  lastError?: string
+  lastErrorTime?: number
+  reconnectCount?: number
+  nextReconnectTime?: number
+}
+
 // 节点详情
 export interface NodeDetail {
   node: OPCUANode
