@@ -140,13 +140,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, onBeforeUnmount } from 'vue'
+import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
 import { Monitor, Bell, CircleCheck, CircleClose, Loading, RefreshRight, Warning } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useOpcuaStore } from './store/opcua'
 import NodeTree from './components/NodeTree.vue'
 import DataDashboard from './components/DataDashboard.vue'
-import type { AlarmEvent, ConnectionStatus } from './types'
+import type { AlarmEvent } from './types'
 
 const store = useOpcuaStore()
 const updateTimer = ref<number | null>(null)
@@ -353,12 +353,6 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 16px;
-}
-
-.status-tag {
-  display: flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .app-main {
